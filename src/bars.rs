@@ -3,7 +3,6 @@
 use crate::fmt::{self, Rgb};
 use crate::report::Month;
 use crate::window::rounded;
-use chrono::NaiveDate;
 use gtk::prelude::*;
 use gtk::{cairo, gdk, pango};
 use std::cell::RefCell;
@@ -12,12 +11,14 @@ use std::rc::Rc;
 pub const INCOME: Rgb = Rgb(0x2e, 0xc2, 0x7e);
 pub const EXPENSE: Rgb = Rgb(0xe0, 0x1b, 0x24);
 
+type OnMonth = Rc<dyn Fn(&Month)>;
+
 #[derive(Default)]
 struct Inner {
     months: Vec<Month>,
     hover: Option<usize>,
     plot: (f64, f64), // x of the first slot, slot width (set by draw, used for hit-testing)
-    on_month: Option<Rc<dyn Fn(NaiveDate)>>,
+    on_month: Option<OnMonth>,
 }
 
 #[derive(Clone)]
@@ -45,12 +46,12 @@ impl Bars {
         let this = b.clone();
         click.connect_released(move |_, _, x, _| {
             let Some(k) = this.hit(x) else { return };
-            let (start, f) = {
+            let (month, f) = {
                 let i = this.inner.borrow();
-                (i.months[k].start, i.on_month.clone())
+                (i.months[k].clone(), i.on_month.clone())
             };
             if let Some(f) = f {
-                f(start);
+                f(&month);
             }
         });
         b.area.add_controller(click);
@@ -60,7 +61,7 @@ impl Bars {
             let Some(i) = this.hit(x as f64) else { return false };
             let m = &this.inner.borrow().months[i];
             tip.set_markup(Some(&format!(
-                "<b>{}</b>\nEinnahmen: {}\nAusgaben: {}\nSaldo: {}\n<span alpha=\"70%\">Klicken für die Ausgabenübersicht</span>",
+                "<b>{}</b>\nEinnahmen: {}\nAusgaben: {}\nSaldo: {}\n<span alpha=\"70%\">Klicken für die Monatsübersicht</span>",
                 fmt::month(m.start), fmt::eur(m.inc), fmt::eur(m.out), fmt::eur(m.inc - m.out)
             )));
             true
@@ -68,8 +69,8 @@ impl Bars {
         b
     }
 
-    /// Called with the first day of the clicked month.
-    pub fn connect_month(&self, f: impl Fn(NaiveDate) + 'static) {
+    /// Called with the clicked month.
+    pub fn connect_month(&self, f: impl Fn(&Month) + 'static) {
         self.inner.borrow_mut().on_month = Some(Rc::new(f));
     }
 

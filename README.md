@@ -17,8 +17,14 @@ income/expense history.
   every column, with the sum
 - **Verlauf**: one pair of bars per month (income green, expenses red) for the last
   1, 2 or 3 years or all data, with totals, balance and a tooltip per month. The
-  account and "hide uncategorised" filters apply; the period filters don't. Click a
-  month to open its expenses in the Kategorien tab
+  account and "hide uncategorised" filters apply; the period filters don't. Pick a
+  category (searchable dropdown) to see only that category and its sub categories.
+  Click a month to open it in the Kategorien tab (with the picked category opened)
+- **Refunds** are netted: a transaction counts as expense or income by the "Art" of its
+  category in Hibiscus: only "Einnahme" categories (and their "egal" sub categories) are
+  income, everything else is expenses. So a 430 € return booked on Kleidung lowers its
+  expenses (shown in the tooltip as "700 € − 430 € erstattet"). Uncategorised
+  transactions go by their sign
 - Follows the system light/dark style and accent colour; adapts to narrow windows
 
 ## How it works

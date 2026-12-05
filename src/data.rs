@@ -31,6 +31,7 @@ pub struct Cat {
     pub base: Rgb,          // colour of the top-level ancestor
     pub top: usize,         // top-level ancestor (ROOT for ROOT)
     pub path: String,       // "Top / Sub / Cat"
+    pub out: Option<bool>,  // expense (true) / income category by its Hibiscus "Art"; None only for ROOT/NONE
 }
 
 pub struct Tx {
@@ -38,8 +39,16 @@ pub struct Tx {
     pub date: NaiveDate,
     pub amt: f64,
     pub cat: usize,
+    pub out: bool, // counts as expense: by its category's type, else by sign (refunds reduce expenses)
     pub name: String,
     pub zweck: String,
+}
+
+impl Tx {
+    /// What it adds to the expenses (if `out`) or the income; negative for refunds.
+    pub fn val(&self) -> f64 {
+        if self.out { -self.amt } else { self.amt }
+    }
 }
 
 pub struct Model {
@@ -65,6 +74,7 @@ struct RawCat {
     name: Option<String>,
     parent: Option<i64>,
     color: Option<String>,
+    typ: Option<i32>, // 0 expense, 1 income, 2 either
 }
 #[derive(Deserialize)]
 #[allow(dead_code)]
@@ -127,13 +137,13 @@ impl Model {
     fn build(raw: Raw) -> Model {
         let grey = Rgb(0x94, 0xa3, 0xb8);
         let cat = |name: &str, color| Cat {
-            name: name.into(), up: None, kids: vec![], color, base: grey, top: ROOT, path: String::new(),
+            name: name.into(), up: None, kids: vec![], color, base: grey, top: ROOT, path: String::new(), out: None,
         };
         let mut cats = vec![cat("Alle Kategorien", None), cat("Ohne Kategorie", None)];
         let mut idx: HashMap<i64, usize> = HashMap::new();
         for c in &raw.cats {
             idx.insert(c.id, cats.len());
-            cats.push(cat(c.name.as_deref().unwrap_or("?"), c.color.as_deref().and_then(Rgb::parse)));
+            cats.push(Cat { out: match c.typ { Some(0) => Some(true), Some(1) => Some(false), _ => None }, ..cat(c.name.as_deref().unwrap_or("?"), c.color.as_deref().and_then(Rgb::parse)) });
         }
         // parents (missing parent -> top level); same kid order as the JS version
         let mut ups = vec![None, Some(ROOT)];
@@ -174,6 +184,14 @@ impl Model {
             names.reverse();
             cats[i].path = names.join(" / ");
         }
+        // "egal" categories take the type of the nearest ancestor that has one, else count as expenses
+        for i in 2..cats.len() {
+            let mut c = Some(i);
+            while let Some(ci) = c.filter(|&ci| cats[ci].out.is_none()) {
+                c = cats[ci].up;
+            }
+            cats[i].out = Some(c.and_then(|ci| cats[ci].out).unwrap_or(true));
+        }
 
         let mut tx = Vec::with_capacity(raw.tx.len());
         let mut volume = vec![0.0; cats.len()];
@@ -181,7 +199,8 @@ impl Model {
             let cat = cat.and_then(|c| idx.get(&c).copied()).unwrap_or(NONE);
             volume[cats[cat].top] += amt.abs();
             let Some(date) = date.and_then(|d| NaiveDate::parse_from_str(&d, "%Y-%m-%d").ok()) else { continue };
-            tx.push(Tx { acc, date, amt, cat, name: name.unwrap_or_default(), zweck: zweck.unwrap_or_default() });
+            let out = cats[cat].out.unwrap_or(amt < 0.0);
+            tx.push(Tx { acc, date, amt, cat, out, name: name.unwrap_or_default(), zweck: zweck.unwrap_or_default() });
         }
 
         // stable colour per top-level category; most distinct colours for the biggest ones (custom colour wins)

@@ -70,6 +70,8 @@ struct State {
     focus: Focus,
     slices: Vec<Slice>, // as currently shown
     horizon: Option<u32>, // months shown in the "Verlauf" tab, None: all
+    trend_cat: usize,       // category shown in the "Verlauf" tab, ROOT: all
+    trend_cats: Vec<usize>, // categories in the order of the dropdown
     loading: bool,
     shown: Option<Nav>, // as last rendered
     history: Vec<Nav>,  // earlier views, for the "back" mouse button / Alt+Left
@@ -85,6 +87,7 @@ struct Nav {
     to: Option<NaiveDate>,
     preset: Option<Preset>,
     focus: Focus,
+    trend_cat: usize,
 }
 
 struct Ui {
@@ -113,6 +116,7 @@ struct Ui {
     table: gtk::ColumnView,
     trend_sub: gtk::Label,
     trend_kpis: [gtk::Label; 3],
+    trend_cat: gtk::DropDown,
     bars: Bars,
 }
 
@@ -267,8 +271,12 @@ pub fn build(application: &adw::Application) -> Rc<App> {
         horizon.add(adw::Toggle::builder().name(name).label(label).build());
     }
     horizon.set_active_name(Some("12"));
+    let trend_cat = gtk::DropDown::builder().enable_search(true).search_match_mode(gtk::StringFilterMatchMode::Substring)
+        .expression(gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<gtk::Expression>, "string"))
+        .valign(gtk::Align::Center).tooltip_text("Kategorie").build();
     let bars_top = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     bars_top.append(&bars_legend);
+    bars_top.append(&trend_cat);
     bars_top.append(&horizon);
     let bars = Bars::new();
     let bars_card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(16).vexpand(true).css_classes(["card", "chart-card"]).build();
@@ -345,6 +353,7 @@ pub fn build(application: &adw::Application) -> Rc<App> {
     bp.add_setter(&split, "collapsed", Some(&true.to_value()));
     bp.add_setter(&header, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
     bp.add_setter(&trend_header, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
+    bp.add_setter(&bars_top, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
     bp.add_setter(&switcher, "visible", Some(&false.to_value())); // tabs move to the bottom bar
     bp.add_setter(&switcher_bar, "reveal", Some(&true.to_value()));
     bp.add_setter(&chart_box, "orientation", Some(&gtk::Orientation::Vertical.to_value()));
@@ -353,12 +362,12 @@ pub fn build(application: &adw::Application) -> Rc<App> {
     let app = Rc::new(App {
         ui: Ui {
             mode: mode.clone(), window, toasts, root, stack, error, refresh, refresh_icon, accounts, presets, dates, hide_none, h1, sub, kpis,
-            crumbs, donut, legend, table_title, table_sum, table_stack, store, table, trend_sub, trend_kpis, bars,
+            crumbs, donut, legend, table_title, table_sum, table_stack, store, table, trend_sub, trend_kpis, trend_cat, bars,
         },
         state: RefCell::new(State {
             model: None, rows: vec![],
             filter: Filter { out: true, account: None, from: None, to: None, hide_none: false },
-            preset: None, subs: true, focus: Focus::default(), slices: vec![], horizon: Some(12), loading: false,
+            preset: None, subs: true, focus: Focus::default(), slices: vec![], horizon: Some(12), trend_cat: ROOT, trend_cats: vec![], loading: false,
             shown: None, history: vec![], future: vec![],
         }),
         updating: Cell::new(false),
@@ -379,16 +388,22 @@ pub fn build(application: &adw::Application) -> Rc<App> {
     }));
     let a = app.clone();
     horizon.connect_active_name_notify(move |h| a.update(|s| s.horizon = h.active_name().and_then(|n| n.parse().ok())));
-    // click on a month: expenses of that month in the "Kategorien" tab
+    let a = app.clone();
+    ui.trend_cat.connect_selected_notify(move |d| a.update(|s| s.trend_cat = s.trend_cats.get(d.selected() as usize).copied().unwrap_or(ROOT)));
+    // click on a month: that month in the "Kategorien" tab (expenses, or income if a category is mostly income)
     let (a, m) = (app.clone(), mode.clone());
-    ui.bars.connect_month(move |start| {
+    ui.bars.connect_month(move |mo| {
         let today = Local::now().date_naive();
-        let range = (Some(start), Some((start + Months::new(1) - Days::new(1)).min(today)));
+        let range = (Some(mo.start), Some((mo.start + Months::new(1) - Days::new(1)).min(today)));
+        let cat = a.state.borrow().trend_cat;
+        m.set_active_name(Some(if cat != ROOT && mo.inc > mo.out { "in" } else { "out" })); // resets the focus
         a.update(|s| {
             (s.filter.from, s.filter.to) = range;
             s.preset = Preset::ALL.into_iter().find(|p| p.range(today) == range); // e.g. "Dieser Monat"
+            if let Some(model) = &s.model {
+                s.focus = Focus::on(model, cat);
+            }
         });
-        m.set_active_name(Some("out"));
         a.ui.stack.set_visible_child_name("overview");
     });
     let a = app.clone();
@@ -573,7 +588,7 @@ impl App {
         let (from, to) = if forward { (&mut s.future, &mut s.history) } else { (&mut s.history, &mut s.future) };
         let Some(n) = from.pop() else { return };
         to.extend(s.shown);
-        (s.filter.out, s.filter.from, s.filter.to, s.preset, s.focus) = (n.out, n.from, n.to, n.preset, n.focus);
+        (s.filter.out, s.filter.from, s.filter.to, s.preset, s.focus, s.trend_cat) = (n.out, n.from, n.to, n.preset, n.focus, n.trend_cat);
         s.shown = Some(n); // so render() doesn't record this as a new step
         drop(guard);
         self.updating.set(true); // mode switch handler would reset the focus
@@ -699,14 +714,20 @@ impl App {
         }).collect();
         let mut names = vec!["Alle Konten"];
         names.extend(m.accounts.iter().map(|a| a.name.as_str()));
+        let mut trend_cats: Vec<usize> = (0..m.cats.len()).collect();
+        trend_cats.sort_by(|&a, &b| m.cats[a].path.cmp(&m.cats[b].path)); // ROOT has an empty path: first
+        let cat_names: Vec<&str> = trend_cats.iter().map(|&c| if c == ROOT { m.cats[c].name.as_str() } else { m.cats[c].path.as_str() }).collect();
         let mut s = self.state.borrow_mut();
         let keep = s.filter.account.and_then(|id| m.accounts.iter().position(|a| a.id == id));
         s.filter.account = keep.map(|i| m.accounts[i].id);
         self.updating.set(true);
         self.ui.accounts.set_model(Some(&gtk::StringList::new(&names)));
         self.ui.accounts.set_selected(keep.map_or(0, |i| i as u32 + 1));
+        self.ui.trend_cat.set_model(Some(&gtk::StringList::new(&cat_names)));
         self.updating.set(false);
         s.focus = Focus::default(); // category indices may have changed
+        s.trend_cat = ROOT;
+        s.trend_cats = trend_cats;
         s.history.clear();
         s.future.clear();
         s.shown = None;
@@ -723,18 +744,19 @@ impl App {
         let r = report::compute(&m, &filter, &mut s.focus, subs);
         let focus = s.focus;
         let trend_tab = self.ui.stack.visible_child_name().as_deref() == Some("trend");
-        let nav = Nav { trend: trend_tab, out: filter.out, from: filter.from, to: filter.to, preset: s.preset, focus };
+        let nav = Nav { trend: trend_tab, out: filter.out, from: filter.from, to: filter.to, preset: s.preset, focus, trend_cat: s.trend_cat };
         if let Some(prev) = s.shown.replace(nav) && prev != nav {
             s.history.push(prev);
             s.future.clear(); // a new step, like following a link in a browser
         }
         s.slices = r.slices.clone();
         let rows: Vec<glib::BoxedAnyObject> = r.rows.iter().map(|&i| s.rows[i].clone()).collect();
-        let (preset, horizon) = (s.preset, s.horizon);
+        let (preset, horizon, trend_cat) = (s.preset, s.horizon, s.trend_cat);
+        let trend_cat_pos = s.trend_cats.iter().position(|&c| c == trend_cat).unwrap_or(0);
         drop(s);
         let today = Local::now().date_naive();
         let from = horizon.map(|n| NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap() - Months::new(n - 1));
-        let months = report::monthly(&m, &Filter { from, to: Some(today), ..filter.clone() });
+        let months = report::monthly(&m, &Filter { from, to: Some(today), ..filter.clone() }, trend_cat);
 
         self.updating.set(true);
         let ui = &self.ui;
@@ -766,6 +788,7 @@ impl App {
             sub += &format!(" · {} – {} · Ø\u{a0}Saldo {}\u{a0}pro\u{a0}Monat", fmt::month(a.start), fmt::month(b.start), fmt::eur((inc - exp) / months.len() as f64));
         }
         ui.trend_sub.set_label(&sub);
+        ui.trend_cat.set_selected(trend_cat_pos as u32);
         ui.bars.set(months);
 
         // sidebar state
@@ -782,10 +805,14 @@ impl App {
         }
 
         // donut
-        let drill_hint = |s: &Slice| if s.drillable { "\n<span alpha=\"70%\">Klicken zum Öffnen</span>" } else { "" };
+        let drill_hint = |s: &Slice| if s.drillable { "<span alpha=\"70%\">Klicken zum Öffnen</span>" } else { "" };
+        // e.g. "700 € − 430 € erstattet" when refunds were netted out
+        let back_note = |s: &Slice| if s.back > 0.0 {
+            format!("{} − {} {}\n", fmt::eur(s.v + s.back), fmt::eur(s.back), if out { "erstattet" } else { "zurückgebucht" })
+        } else { String::new() };
         let slices = r.slices.iter().map(|s| DonutSlice {
             v: s.v, col: s.col,
-            tip: format!("<b>{}</b>\n{} · {}{}", glib::markup_escape_text(&s.label), fmt::eur(s.v), fmt::pct(s.v, r.sum), drill_hint(s)),
+            tip: format!("<b>{}</b>\n{} · {}\n{}{}", glib::markup_escape_text(&s.label), fmt::eur(s.v), fmt::pct(s.v, r.sum), back_note(s), drill_hint(s)).trim_end().into(),
         }).collect();
         let sel = r.slices.iter().position(|s| focus.is_sel(s));
         let hint = if focus.sel.is_some() { "✕ Auswahl aufheben" } else if focus.node != ROOT { "↑ eine Ebene zurück" } else { "" };
@@ -796,7 +823,7 @@ impl App {
         ui.legend.remove_all();
         let max = r.slices.iter().map(|s| s.v).fold(0.0, f64::max);
         for (i, s) in r.slices.iter().enumerate() {
-            ui.legend.append(&legend_row(s, max, r.sum));
+            ui.legend.append(&legend_row(s, max, r.sum, &back_note(s)));
             if sel == Some(i) {
                 ui.legend.select_row(ui.legend.row_at_index(i as i32).as_ref());
             }
@@ -836,7 +863,7 @@ impl App {
     }
 }
 
-fn legend_row(s: &Slice, max: f64, sum: f64) -> gtk::ListBoxRow {
+fn legend_row(s: &Slice, max: f64, sum: f64, note: &str) -> gtk::ListBoxRow {
     let col = s.col;
     let dot = gtk::DrawingArea::builder().content_width(12).content_height(12).valign(gtk::Align::Center).build();
     dot.set_draw_func(move |_, cr, w, h| {
@@ -868,7 +895,7 @@ fn legend_row(s: &Slice, max: f64, sum: f64) -> gtk::ListBoxRow {
     grid.attach(&value, 2, 0, 1, 1);
     grid.attach(&pct, 3, 0, 1, 1);
     grid.attach(&bar, 1, 1, 3, 1);
-    gtk::ListBoxRow::builder().child(&grid).tooltip_text(if s.drillable { "Klicken zum Öffnen" } else { "Klicken zum Auswählen" }).build()
+    gtk::ListBoxRow::builder().child(&grid).tooltip_text(format!("{note}{}", if s.drillable { "Klicken zum Öffnen" } else { "Klicken zum Auswählen" })).build()
 }
 
 pub fn rounded(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {

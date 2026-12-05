@@ -91,7 +91,7 @@ public class HibiscusAnalyzer {
     sb.append(j).append("],\"cats\":[");
     j = new StringJoiner(",");
     for (Cat k : cats.values())
-      j.add("{\"id\":" + k.id + ",\"name\":" + q(k.name) + ",\"parent\":" + (k.parent == null ? "null" : k.parent) + ",\"color\":" + q(k.color) + "}");
+      j.add("{\"id\":" + k.id + ",\"name\":" + q(k.name) + ",\"parent\":" + (k.parent == null ? "null" : k.parent) + ",\"color\":" + q(k.color) + ",\"typ\":" + k.typ + "}");
     return sb.append(j).append("],\"tx\":[").append(tx).append("]}").toString();
   }
 
