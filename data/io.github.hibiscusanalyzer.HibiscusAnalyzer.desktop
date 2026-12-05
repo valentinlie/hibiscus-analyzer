@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Hibiscus Analyzer
+Comment=Ausgaben- und Einnahmenübersicht für Hibiscus
+Exec=hibiscus-analyzer
+Icon=io.github.hibiscusanalyzer.HibiscusAnalyzer
+Categories=Office;Finance;GTK;GNOME;
+StartupNotify=true

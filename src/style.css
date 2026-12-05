@@ -1,0 +1,21 @@
+.page-title { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
+
+.kpi { padding: 10px 16px; min-width: 150px; }
+.kpi-value { font-size: 19px; font-weight: 700; }
+
+.chart-card { padding: 20px 22px; }
+.crumbs { font-size: 15px; }
+.crumb { color: var(--accent-color); font-weight: 500; padding: 2px 6px; min-height: 0; }
+.crumb-current { font-weight: 700; }
+
+list.legend { background: none; }
+list.legend > row { padding: 5px 10px; min-height: 0; border-radius: 10px; }
+.legend-name { font-weight: 500; }
+
+columnview.transactions > listview > row > cell { padding: 7px 10px; }
+.tx-name { font-weight: 500; }
+.tag { background-color: alpha(currentColor, 0.08); border-radius: 999px; padding: 2px 9px; font-size: 12px; }
+.amount { font-weight: 600; }
+.table-sum { font-size: 17px; font-weight: 700; }
+
+toggle-group.mode-switch > toggle { min-height: 30px; padding: 4px 22px; font-size: 15px; }
