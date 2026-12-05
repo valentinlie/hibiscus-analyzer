@@ -3,6 +3,7 @@ mod data;
 mod donut;
 mod fmt;
 mod report;
+mod secret;
 mod window;
 
 use adw::prelude::*;

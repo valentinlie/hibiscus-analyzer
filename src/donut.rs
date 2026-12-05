@@ -1,5 +1,5 @@
 //! Donut chart: a DrawingArea drawn with cairo, with hit-testing, tooltips and hover/selection animation.
-//! Geometry uses the SVG viewBox units of template.html (-220..220, ring radii 128..200).
+//! Geometry uses a fixed coordinate space (-220..220, ring radii 128..200), scaled to the widget.
 
 use crate::fmt::Rgb;
 use gtk::prelude::*;

@@ -1,4 +1,4 @@
-//! German number/date formatting and colour helpers (mirrors the JS of template.html).
+//! German number/date formatting and colour helpers.
 
 use chrono::{Datelike, NaiveDate};
 

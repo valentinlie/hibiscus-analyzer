@@ -42,7 +42,7 @@ needs a real file.
 
 ## Requirements
 
-- Rust ≥ 1.88
+- Rust ≥ 1.95
 - GTK ≥ 4.18 and libadwaita ≥ 1.7, including development files
   - openSUSE: `sudo zypper install gtk4-devel libadwaita-devel`
   - Fedora: `sudo dnf install gtk4-devel libadwaita-devel`
@@ -52,68 +52,41 @@ needs a real file.
 
 ## Setup
 
-Store the password of the Hibiscus H2 database in a file only you can read:
-
-```sh
-mkdir -p ~/.config/hibiscus-analyzer
-install -m 600 /dev/null ~/.config/hibiscus-analyzer/password
-$EDITOR ~/.config/hibiscus-analyzer/password
-```
+On first start the app asks for the password of the Hibiscus H2 database and, once it
+works, stores it in the keyring (GNOME Keyring / any Secret Service; inside Flatpak an
+app-private keyring file encrypted via the Secret portal). If the database rejects
+the stored password (e.g. after it changed), the app asks again and replaces it.
 
 ## Build, run, install
 
 ```sh
 cargo run --release   # run from the source tree
+cargo test            # run the tests
 ./install.sh          # install to ~/.local/bin + GNOME launcher entry
 ```
 
 After `./install.sh`, "Hibiscus Analyzer" appears in the GNOME app grid. Run it again
 after changes to update the installed version.
 
+## Flatpak
+
+The Flatpak bundles its own Java (OpenJDK 21) and needs only Jameica/Hibiscus installed
+on the host (for the H2 driver jar).
+
+```sh
+flatpak install --user flathub org.gnome.Sdk//51 \
+  org.freedesktop.Sdk.Extension.rust-stable//26.08 org.freedesktop.Sdk.Extension.openjdk21//26.08
+flatpak-builder --user --force-clean --install build-dir io.github.hibiscusanalyzer.HibiscusAnalyzer.yml
+flatpak run io.github.hibiscusanalyzer.HibiscusAnalyzer
+```
+
+The sandbox gets read-only access to `~/.jameica/hibiscus/h2db` and the host's `/usr` (where the H2 jar lives, seen as
+`/run/host/usr/...`). After changing dependencies, regenerate `cargo-sources.json` with
+[`flatpak-cargo-generator.py`](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo):
+`uv run flatpak-cargo-generator.py Cargo.lock -o cargo-sources.json`.
+
 ## Configuration
 
 | Environment variable   | Default                                                                           |
 |------------------------|-----------------------------------------------------------------------------------|
-| `HIBISCUS_DB_PASSWORD` | read from `~/.config/hibiscus-analyzer/password`                                     |
 | `HIBISCUS_H2_JAR`      | `/usr/lib/jameica/plugins/hibiscus/lib/h2/migration-h2/enabled/h2-1.4.199-fork.jar` |
-
-## Keyboard shortcuts
-
-| Keys                | Action                                   |
-|---------------------|------------------------------------------|
-| Ctrl+R, F5          | Reload data from Hibiscus                |
-| Escape, Alt+Left    | Clear selection / go up one level        |
-| F9                  | Show/hide the filter sidebar             |
-| Ctrl+W, Ctrl+Q      | Close                                    |
-
-## HTML report
-
-The original static report still works. It doesn't need Rust or GTK:
-
-```sh
-./run.sh              # writes report.html and opens it in the browser
-./run.sh --no-open
-```
-
-`run.sh` fills `template.html` with the exporter's data. `report.html` contains your
-financial data and is created readable only by you.
-
-## Project layout
-
-```
-HibiscusAnalyzer.java exporter: Hibiscus DB → JSON (--json) or HTML report
-src/main.rs          application setup, CSS
-src/window.rs        main window: sidebar, tabs, KPIs, legend, breadcrumbs, table
-src/donut.rs         donut chart widget (cairo, hit-testing, animation)
-src/bars.rs          monthly bar chart widget (cairo, hover, tooltips)
-src/report.rs        filtering, aggregation, slices (pure logic, unit tested)
-src/data.rs          runs the exporter, builds the category tree and colours
-src/fmt.rs           German number/date formatting, colour helpers
-src/style.css        app styles
-data/*.desktop       launcher entry
-data/icons/          app icon (full colour + symbolic)
-install.sh           build + install to ~/.local
-run.sh, template.html  HTML report
-```
-
-Run the tests with `cargo test`.

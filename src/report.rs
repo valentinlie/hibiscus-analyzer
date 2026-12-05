@@ -1,4 +1,4 @@
-//! Filtering, aggregation and donut slices (pure logic, port of render() in template.html).
+//! Filtering, aggregation and donut slices (pure logic).
 
 use crate::data::{Model, Tx, NONE, ROOT};
 use crate::fmt::Rgb;

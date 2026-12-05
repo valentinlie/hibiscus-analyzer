@@ -6,6 +6,7 @@ use crate::data::{self, Model, ROOT};
 use crate::donut::{Donut, DonutSlice};
 use crate::fmt;
 use crate::report::{self, Filter, Focus, Slice};
+use crate::secret;
 use adw::prelude::*;
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
 use gtk::{gio, glib, pango};
@@ -569,7 +570,7 @@ impl App {
         self.ui.refresh_icon.set_visible_child_name("spinner");
         let a = self.clone();
         glib::spawn_future_local(async move {
-            let res = gio::spawn_blocking(data::load).await.unwrap_or_else(|_| Err("Exporter abgestürzt".into()));
+            let res = a.fetch().await;
             a.state.borrow_mut().loading = false;
             a.ui.refresh.set_sensitive(true);
             a.ui.refresh_icon.set_visible_child_name("icon");
@@ -593,6 +594,52 @@ impl App {
                 }
             }
         });
+    }
+
+    /// Loads with the password from the keyring or a dialog. Asks again
+    /// while H2 rejects it; a typed password that works is stored in the keyring.
+    async fn fetch(self: &Rc<Self>) -> Result<Model, String> {
+        let run = |pw: String| async move {
+            gio::spawn_blocking(move || data::load(pw)).await.unwrap_or_else(|_| Err("Exporter abgestürzt".into()))
+        };
+        let mut pw = secret::get().await.unwrap_or_else(|e| {
+            eprintln!("{e}");
+            None
+        });
+        let mut wrong = false;
+        loop {
+            let typed = pw.is_none();
+            let p = match pw.take() {
+                Some(p) => p,
+                None => self.ask_password(wrong).await.ok_or("Kein Datenbank-Passwort eingegeben")?,
+            };
+            match run(p.clone()).await {
+                Err(e) if e == data::WRONG_PASSWORD => wrong = true,
+                Ok(m) if typed => {
+                    if let Err(e) = secret::store(&p).await {
+                        eprintln!("{e}");
+                        self.ui.toasts.add_toast(adw::Toast::builder().title("Passwort konnte nicht im Schlüsselbund gespeichert werden").timeout(8).build());
+                    }
+                    return Ok(m);
+                }
+                r => return r,
+            }
+        }
+    }
+
+    async fn ask_password(&self, wrong: bool) -> Option<String> {
+        let entry = adw::PasswordEntryRow::builder().title("Passwort").activates_default(true).build();
+        let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+        list.append(&entry);
+        let body = if wrong { "Das Passwort ist falsch." } else { "Es wird im Schlüsselbund gespeichert." };
+        let d = adw::AlertDialog::builder().heading("Passwort der Hibiscus-Datenbank").body(body).extra_child(&list)
+            .focus_widget(&entry).default_response("ok").close_response("cancel").build();
+        d.add_responses(&[("cancel", "Abbrechen"), ("ok", "Entsperren")]);
+        d.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+        d.set_response_enabled("ok", false);
+        let weak = d.downgrade();
+        entry.connect_changed(move |e| if let Some(d) = weak.upgrade() { d.set_response_enabled("ok", !e.text().is_empty()) });
+        (d.choose_future(Some(&self.ui.window)).await == "ok").then(|| entry.text().into())
     }
 
     fn set_model(self: &Rc<Self>, m: Model) {

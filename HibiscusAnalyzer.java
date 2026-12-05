@@ -4,13 +4,12 @@ import java.util.*;
 import java.util.regex.Pattern;
 
 /**
- * Reads a *copy* of the Hibiscus H2 database and writes a self-contained HTML
- * drill-down donut report. Category assignment mirrors Hibiscus 2.12
- * (UmsatzImpl.getUmsatzTyp / UmsatzTypImpl.matches).
+ * Reads a *copy* of the Hibiscus H2 database and prints accounts, categories and
+ * transactions as JSON to stdout (used by the GTK app). Category assignment mirrors
+ * Hibiscus 2.12 (UmsatzImpl.getUmsatzTyp / UmsatzTypImpl.matches).
  *
- * Usage: java -cp h2-1.4.199-fork.jar HibiscusAnalyzer.java <template.html> <out.html>
- *        java -cp h2-1.4.199-fork.jar HibiscusAnalyzer.java --json   (JSON to stdout, used by the GTK app)
- * Env:   HIBISCUS_DB_PASSWORD
+ * Usage: java -cp h2-1.4.199-fork.jar HibiscusAnalyzer.java
+ * Stdin: database password
  */
 public class HibiscusAnalyzer {
   static final Path DB = Path.of(System.getProperty("user.home"), ".jameica/hibiscus/h2db/hibiscus.mv.db");
@@ -21,25 +20,16 @@ public class HibiscusAnalyzer {
              String kontoId, String kontoKat, String color, boolean skip) {}
 
   public static void main(String[] a) throws Exception {
-    boolean jsonOut = a.length == 1 && a[0].equals("--json");
-    if (!jsonOut && a.length != 2) {
-      System.err.println("usage: HibiscusAnalyzer <template.html> <out.html> | --json");
-      System.exit(2);
-    }
-    String pw = System.getenv("HIBISCUS_DB_PASSWORD");
-    if (pw == null || pw.isBlank()) throw new IllegalStateException("HIBISCUS_DB_PASSWORD not set");
+    String pw = new String(System.in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+    if (pw.isEmpty()) throw new IllegalStateException("no password on stdin");
     Path tmp = Files.createTempDirectory("hibanalyzer"); // owner-only perms
     try {
       Files.copy(DB, tmp.resolve("hibiscus.mv.db"));
       String url = "jdbc:h2:" + tmp.resolve("hibiscus") + ";CIPHER=AES;ACCESS_MODE_DATA=r";
       String json;
       try (Connection c = DriverManager.getConnection(url, "hibiscus", pw)) { json = load(c); }
-      if (jsonOut) { System.out.write(json.getBytes(java.nio.charset.StandardCharsets.UTF_8)); System.out.flush(); return; }
-      String html = Files.readString(Path.of(a[0])).replace("/*DATA*/null", json);
-      Path out = Path.of(a[1]);
-      Files.writeString(out, html);
-      try { Files.setPosixFilePermissions(out, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")); } catch (Exception ignored) {}
-      System.out.println("written: " + out.toAbsolutePath());
+      System.out.write(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      System.out.flush();
     } finally {
       try (var s = Files.walk(tmp)) { s.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete()); }
     }

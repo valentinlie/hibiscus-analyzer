@@ -1,13 +1,11 @@
 # Rust build output
 /target/
 
-# Generated report (contains personal banking data)
-/report.html
-
 # Hibiscus DB copies / exports
 *.mv.db
 *.trace.db
 *.json
+!cargo-sources.json
 
 # Java
 *.class
@@ -18,3 +16,7 @@
 *.swp
 *~
 .DS_Store
+
+# Flatpak build
+.flatpak-builder/
+/build-dir/

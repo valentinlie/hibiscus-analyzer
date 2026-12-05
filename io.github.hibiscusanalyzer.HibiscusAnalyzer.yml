@@ -1,0 +1,44 @@
+id: io.github.hibiscusanalyzer.HibiscusAnalyzer
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.openjdk21
+command: hibiscus-analyzer
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  # Hibiscus database (the exporter copies it to the sandbox's private /tmp)
+  - --filesystem=~/.jameica/hibiscus/h2db:ro
+  # H2 driver jar of the host's Jameica install, seen as /run/host/usr/lib/jameica/...
+  - --filesystem=host-os:ro
+  # bundled JRE for the exporter
+  - --env=PATH=/app/bin:/app/jre/bin:/usr/bin
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+modules:
+  - name: openjdk
+    buildsystem: simple
+    build-commands:
+      - /usr/lib/sdk/openjdk21/install.sh
+
+  - name: hibiscus-analyzer
+    buildsystem: simple
+    build-options:
+      env:
+        CARGO_HOME: /run/build/hibiscus-analyzer/cargo
+    build-commands:
+      - cargo --offline build --release
+      - install -Dm755 target/release/hibiscus-analyzer -t /app/bin
+      - install -Dm644 data/io.github.hibiscusanalyzer.HibiscusAnalyzer.desktop -t /app/share/applications
+      - for f in data/icons/hicolor/*/apps/*.svg; do install -Dm644 "$f" "/app/share/icons/hicolor/${f#data/icons/hicolor/}"; done
+    sources:
+      - type: dir
+        path: .
+        skip: [target, .flatpak-builder, build-dir]
+      # regenerate after Cargo.lock changes:
+      # flatpak-cargo-generator.py Cargo.lock -o cargo-sources.json (github.com/flatpak/flatpak-builder-tools)
+      - cargo-sources.json

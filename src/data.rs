@@ -1,9 +1,10 @@
-//! Runs the Java exporter (HibiscusAnalyzer.java --json) and builds the in-memory model.
+//! Runs the Java exporter (HibiscusAnalyzer.java) and builds the in-memory model.
 
 use crate::fmt::Rgb;
 use chrono::NaiveDate;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -69,21 +70,19 @@ struct RawCat {
 #[allow(dead_code)]
 struct RawTx(i64, i64, Option<String>, f64, Option<i64>, Option<String>, Option<String>);
 
+/// Returned by [`load`] when H2 rejects the password.
+pub const WRONG_PASSWORD: &str = "Falsches Datenbank-Passwort";
+
 /// Runs the exporter and parses its output. Blocking: call off the main thread.
-pub fn load() -> Result<Model, String> {
-    let jar = std::env::var("HIBISCUS_H2_JAR").unwrap_or_else(|_| DEFAULT_H2_JAR.into());
+pub fn load(pw: String) -> Result<Model, String> {
+    let jar = std::env::var("HIBISCUS_H2_JAR").unwrap_or_else(|_| {
+        // inside Flatpak the host's /usr is visible under /run/host (needs --filesystem=host-os)
+        let host = format!("/run/host{DEFAULT_H2_JAR}");
+        if std::path::Path::new(&host).exists() { host } else { DEFAULT_H2_JAR.into() }
+    });
     if !std::path::Path::new(&jar).exists() {
         return Err(format!("H2-Treiber nicht gefunden: {jar}\n(Pfad per HIBISCUS_H2_JAR setzen)"));
     }
-    let pw = match std::env::var("HIBISCUS_DB_PASSWORD") {
-        Ok(p) if !p.is_empty() => p,
-        _ => {
-            let f = config_dir().join("hibiscus-analyzer/password");
-            let p = std::fs::read_to_string(&f).map_err(|e| format!("Passwort-Datei {} nicht lesbar: {e}", f.display()))?;
-            p.trim_end_matches('\n').to_string()
-        }
-    };
-
     // Java's single-file launcher needs a real .java file: keep a copy of the embedded exporter in the cache dir.
     let src = cache_dir().join("hibiscus-analyzer/HibiscusAnalyzer.java");
     if std::fs::read_to_string(&src).ok().as_deref() != Some(EXPORTER_SRC) {
@@ -91,14 +90,20 @@ pub fn load() -> Result<Model, String> {
             .map_err(|e| format!("Exporter nicht schreibbar ({}): {e}", src.display()))?;
     }
 
-    let out = Command::new("java")
-        .arg("-cp").arg(&jar).arg(&src).arg("--json")
-        .env("HIBISCUS_DB_PASSWORD", pw)
-        .stdin(Stdio::null())
-        .output()
+    // password goes over stdin (not argv/env, which other processes can read)
+    let mut child = Command::new("java")
+        .arg("-cp").arg(&jar).arg(&src)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("Java konnte nicht gestartet werden: {e}"))?;
+    let _ = child.stdin.take().unwrap().write_all(pw.as_bytes()); // dropped -> EOF
+    let out = child.wait_with_output().map_err(|e| format!("Exporter fehlgeschlagen: {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
+        // H2: 28000 wrong user password, 90049 wrong file password, 90050 no "<file> <user>" pair
+        if ["[28000-", "[90049-", "[90050-"].iter().any(|c| err.contains(c)) {
+            return Err(WRONG_PASSWORD.into());
+        }
         let msg: Vec<&str> = err.lines().filter(|l| !l.trim_start().starts_with("at ")).take(6).collect();
         return Err(format!("Exporter fehlgeschlagen ({}):\n{}", out.status, msg.join("\n")));
     }
@@ -106,9 +111,6 @@ pub fn load() -> Result<Model, String> {
     Model::parse(&json)
 }
 
-fn config_dir() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config"))
-}
 fn cache_dir() -> PathBuf {
     std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cache"))
 }
