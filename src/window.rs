@@ -71,9 +71,24 @@ struct State {
     slices: Vec<Slice>, // as currently shown
     horizon: Option<u32>, // months shown in the "Verlauf" tab, None: all
     loading: bool,
+    shown: Option<Nav>, // as last rendered
+    history: Vec<Nav>,  // earlier views, for the "back" mouse button / Alt+Left
+    future: Vec<Nav>,   // views left via "back", for "forward"
+}
+
+/// What a browser-like "back" restores.
+#[derive(Clone, Copy, PartialEq)]
+struct Nav {
+    trend: bool,
+    out: bool,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+    preset: Option<Preset>,
+    focus: Focus,
 }
 
 struct Ui {
+    mode: adw::ToggleGroup,
     window: adw::ApplicationWindow,
     toasts: adw::ToastOverlay,
     root: gtk::Stack,
@@ -337,13 +352,14 @@ pub fn build(application: &adw::Application) -> Rc<App> {
 
     let app = Rc::new(App {
         ui: Ui {
-            window, toasts, root, stack, error, refresh, refresh_icon, accounts, presets, dates, hide_none, h1, sub, kpis,
+            mode: mode.clone(), window, toasts, root, stack, error, refresh, refresh_icon, accounts, presets, dates, hide_none, h1, sub, kpis,
             crumbs, donut, legend, table_title, table_sum, table_stack, store, table, trend_sub, trend_kpis, bars,
         },
         state: RefCell::new(State {
             model: None, rows: vec![],
             filter: Filter { out: true, account: None, from: None, to: None, hide_none: false },
             preset: None, subs: true, focus: Focus::default(), slices: vec![], horizon: Some(12), loading: false,
+            shown: None, history: vec![], future: vec![],
         }),
         updating: Cell::new(false),
         render_queued: Cell::new(false),
@@ -435,6 +451,18 @@ pub fn build(application: &adw::Application) -> Rc<App> {
     action("refresh", Box::new(move || a.load()));
     let a = app.clone();
     action("back", Box::new(move || a.back()));
+    let a = app.clone();
+    action("history-back", Box::new(move || a.history_go(false)));
+    let a = app.clone();
+    action("history-forward", Box::new(move || a.history_go(true)));
+    let mouse_nav = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+    let a = app.clone();
+    mouse_nav.connect_pressed(move |g, _, _, _| {
+        let forward = match g.current_button() { 8 => false, 9 => true, _ => return };
+        g.set_state(gtk::EventSequenceState::Claimed);
+        a.history_go(forward);
+    });
+    ui.window.add_controller(mouse_nav);
     let sp = split.clone();
     action("sidebar", Box::new(move || sp.set_show_sidebar(!sp.shows_sidebar())));
     let w = ui.window.clone();
@@ -446,7 +474,9 @@ pub fn build(application: &adw::Application) -> Rc<App> {
     let w = ui.window.clone();
     action("close", Box::new(move || w.close()));
     application.set_accels_for_action("win.refresh", &["<Ctrl>r", "F5"]);
-    application.set_accels_for_action("win.back", &["Escape", "<Alt>Left"]);
+    application.set_accels_for_action("win.back", &["Escape"]);
+    application.set_accels_for_action("win.history-back", &["<Alt>Left", "Back"]);
+    application.set_accels_for_action("win.history-forward", &["<Alt>Right", "Forward"]);
     application.set_accels_for_action("win.sidebar", &["F9"]);
     application.set_accels_for_action("win.close", &["<Ctrl>w", "<Ctrl>q"]);
 
@@ -534,6 +564,23 @@ impl App {
             drop(s);
             self.request_render();
         }
+    }
+
+    /// Restore the view before (or, after going back, after) the current one: tab, mode, period, drill-down.
+    fn history_go(self: &Rc<Self>, forward: bool) {
+        let mut guard = self.state.borrow_mut();
+        let s = &mut *guard; // to borrow its fields separately
+        let (from, to) = if forward { (&mut s.future, &mut s.history) } else { (&mut s.history, &mut s.future) };
+        let Some(n) = from.pop() else { return };
+        to.extend(s.shown);
+        (s.filter.out, s.filter.from, s.filter.to, s.preset, s.focus) = (n.out, n.from, n.to, n.preset, n.focus);
+        s.shown = Some(n); // so render() doesn't record this as a new step
+        drop(guard);
+        self.updating.set(true); // mode switch handler would reset the focus
+        self.ui.mode.set_active_name(Some(if n.out { "out" } else { "in" }));
+        self.updating.set(false);
+        self.ui.stack.set_visible_child_name(if n.trend { "trend" } else { "overview" });
+        self.request_render();
     }
 
     fn set_preset(self: &Rc<Self>, p: Preset) {
@@ -660,6 +707,9 @@ impl App {
         self.ui.accounts.set_selected(keep.map_or(0, |i| i as u32 + 1));
         self.updating.set(false);
         s.focus = Focus::default(); // category indices may have changed
+        s.history.clear();
+        s.future.clear();
+        s.shown = None;
         s.rows = rows;
         s.model = Some(Rc::new(m));
         drop(s);
@@ -672,6 +722,12 @@ impl App {
         let (filter, subs) = (s.filter.clone(), s.subs);
         let r = report::compute(&m, &filter, &mut s.focus, subs);
         let focus = s.focus;
+        let trend_tab = self.ui.stack.visible_child_name().as_deref() == Some("trend");
+        let nav = Nav { trend: trend_tab, out: filter.out, from: filter.from, to: filter.to, preset: s.preset, focus };
+        if let Some(prev) = s.shown.replace(nav) && prev != nav {
+            s.history.push(prev);
+            s.future.clear(); // a new step, like following a link in a browser
+        }
         s.slices = r.slices.clone();
         let rows: Vec<glib::BoxedAnyObject> = r.rows.iter().map(|&i| s.rows[i].clone()).collect();
         let (preset, horizon) = (s.preset, s.horizon);
@@ -687,7 +743,6 @@ impl App {
         // header + KPIs
         let title = if out { "Ausgabenübersicht" } else { "Einnahmenübersicht" };
         ui.h1.set_label(title);
-        let trend_tab = ui.stack.visible_child_name().as_deref() == Some("trend");
         ui.window.set_title(Some(&format!("Hibiscus – {}", if trend_tab { "Monatsverlauf" } else { title })));
         ui.kpis[0].0.set_label(&(if out { "Ausgaben" } else { "Einnahmen" }).to_uppercase());
         ui.kpis[0].1.set_label(&fmt::eur(r.total));
